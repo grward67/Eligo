@@ -227,7 +227,14 @@ export function runSTV(
 
     if (meetsQuota.length > 0) {
       meetsQuota.sort((a, b) => (votes[b] ?? 0) - (votes[a] ?? 0));
-      const electId = meetsQuota[0];
+      const highestVote = votes[meetsQuota[0]] ?? 0;
+      const tiedHighest = meetsQuota.filter((cid) => Math.abs((votes[cid] ?? 0) - highestVote) < TIE_EPSILON);
+      let electId = meetsQuota[0];
+      let electTieBreak: (StvTieBreak & { chosenId: string }) | undefined;
+      if (tiedHighest.length > 1) {
+        electTieBreak = breakTie(tiedHighest, "highest", firstPreferences, rounds);
+        electId = electTieBreak.chosenId;
+      }
       const total = votes[electId] ?? 0;
       const surplus = total - quota;
       status[electId] = "elected";
@@ -258,7 +265,21 @@ export function runSTV(
         electedId: electId,
         surplus,
         transferValue,
-        note: buildElectNote(electedCandidate?.name ?? electId, total, quota, surplus, transferValue),
+        ...(electTieBreak
+          ? { tieBreak: { tiedIds: electTieBreak.tiedIds, method: electTieBreak.method, decidedInRound: electTieBreak.decidedInRound } }
+          : {}),
+        note:
+          buildElectNote(electedCandidate?.name ?? electId, total, quota, surplus, transferValue) +
+          (electTieBreak
+            ? describeTie(
+                electTieBreak,
+                "highest",
+                highestVote,
+                electedCandidate?.name ?? electId,
+                firstPreferences[electId],
+                (cid) => candidates.find((c) => c.id === cid)?.name ?? cid
+              )
+            : ""),
       });
       continue;
     }
@@ -266,34 +287,17 @@ export function runSTV(
     const lowestVote = Math.min(...hopefulIds.map((cid) => votes[cid] ?? 0));
     const tiedLowest = hopefulIds.filter((cid) => Math.abs((votes[cid] ?? 0) - lowestVote) < TIE_EPSILON);
     let elimId = tiedLowest[0];
-    let tieBreak: (StvTieBreak & { eliminatedId: string }) | undefined;
+    let tieBreak: (StvTieBreak & { chosenId: string }) | undefined;
     if (tiedLowest.length > 1) {
-      tieBreak = breakEliminationTie(tiedLowest, firstPreferences, rounds);
-      elimId = tieBreak.eliminatedId;
+      tieBreak = breakTie(tiedLowest, "lowest", firstPreferences, rounds);
+      elimId = tieBreak.chosenId;
     }
     status[elimId] = "eliminated";
     const elimCandidate = candidates.find((c) => c.id === elimId);
     const nameOf = (cid: string) => candidates.find((c) => c.id === cid)?.name ?? cid;
     const elimName = elimCandidate?.name ?? elimId;
 
-    let tieNote = "";
-    if (tieBreak) {
-      const tiedNames = tieBreak.tiedIds.map(nameOf).join(", ");
-      if (tieBreak.method === "first-preference") {
-        tieNote =
-          ` ${tiedNames} were tied on ${fmt(lowestVote)} votes; ${elimName} is eliminated as the tied candidate ` +
-          `with the fewest first-preference votes (${firstPreferences[elimId]}).`;
-      } else if (tieBreak.method === "previous-round") {
-        tieNote =
-          ` ${tiedNames} were tied on ${fmt(lowestVote)} votes and on first-preference votes; ${elimName} is eliminated ` +
-          `as having the fewest votes at the most recent earlier round where they differed (round ${tieBreak.decidedInRound}).`;
-      } else {
-        tieNote =
-          ` ${tiedNames} were tied on ${fmt(lowestVote)} votes and could not be separated by first-preference votes or ` +
-          `by any earlier round. This tie should be settled by lot; ${elimName} is eliminated here only because they ` +
-          `come first in the candidate list.`;
-      }
-    }
+    const tieNote = tieBreak ? describeTie(tieBreak, "lowest", lowestVote, elimName, firstPreferences[elimId], nameOf) : "";
 
     rounds.push({
       number: roundNum,
@@ -317,42 +321,81 @@ export function runSTV(
 
 const TIE_EPSILON = 1e-9;
 
-function lowestBy(ids: string[], valueOf: (id: string) => number): string[] {
-  const min = Math.min(...ids.map(valueOf));
-  return ids.filter((id) => Math.abs(valueOf(id) - min) < TIE_EPSILON);
+type TieDirection = "lowest" | "highest";
+
+function narrowBy(ids: string[], valueOf: (id: string) => number, direction: TieDirection): string[] {
+  const values = ids.map(valueOf);
+  const target = direction === "lowest" ? Math.min(...values) : Math.max(...values);
+  return ids.filter((id) => Math.abs(valueOf(id) - target) < TIE_EPSILON);
 }
 
 /**
- * Two-stage tie-break for which of several equally-lowest candidates is
- * eliminated: (1) fewest first-preference votes; (2) fewest votes at the most
- * recent earlier round where the still-tied candidates differed. If neither
- * separates them the first in candidate-list order is returned, flagged as
- * "unresolved" so the result can say a manual draw is needed.
+ * Two-stage tie-break between candidates level on the same vote, used both
+ * for which of several equally-lowest candidates is eliminated ("lowest":
+ * fewest first-preference votes, then fewest votes at the most recent earlier
+ * round where they differed) and for which of several equally-highest
+ * candidates reaching the quota is elected first ("highest": the mirror
+ * image). If neither stage separates them the first in candidate-list order
+ * is chosen, flagged as "unresolved" so the result can say a manual draw is
+ * needed.
  */
-function breakEliminationTie(
+function breakTie(
   tiedIds: string[],
+  direction: TieDirection,
   firstPreferences: Record<string, number>,
   previousRounds: StvRound[]
-): StvTieBreak & { eliminatedId: string } {
-  let pool = lowestBy(tiedIds, (id) => firstPreferences[id] ?? 0);
+): StvTieBreak & { chosenId: string } {
+  let pool = narrowBy(tiedIds, (id) => firstPreferences[id] ?? 0, direction);
   if (pool.length === 1) {
-    return { tiedIds, method: "first-preference", eliminatedId: pool[0] };
+    return { tiedIds, method: "first-preference", chosenId: pool[0] };
   }
 
   let decidedInRound: number | undefined;
   for (let i = previousRounds.length - 1; i >= 0 && pool.length > 1; i--) {
     const tallies = previousRounds[i].tallies;
-    const narrowed = lowestBy(pool, (id) => tallies.find((t) => t.id === id)?.votes ?? 0);
+    const narrowed = narrowBy(pool, (id) => tallies.find((t) => t.id === id)?.votes ?? 0, direction);
     if (narrowed.length < pool.length) {
       pool = narrowed;
       decidedInRound = previousRounds[i].number;
     }
   }
   if (pool.length === 1) {
-    return { tiedIds, method: "previous-round", decidedInRound, eliminatedId: pool[0] };
+    return { tiedIds, method: "previous-round", decidedInRound, chosenId: pool[0] };
   }
 
-  return { tiedIds, method: "unresolved", eliminatedId: pool[0] };
+  return { tiedIds, method: "unresolved", chosenId: pool[0] };
+}
+
+/** The sentence appended to a round's note explaining how a tie was settled. */
+function describeTie(
+  tieBreak: StvTieBreak & { chosenId: string },
+  direction: TieDirection,
+  tiedVote: number,
+  chosenName: string,
+  chosenFirstPreferences: number,
+  nameOf: (id: string) => string
+): string {
+  const tiedNames = tieBreak.tiedIds.map(nameOf).join(", ");
+  const extreme = direction === "lowest" ? "fewest" : "most";
+  const outcome = direction === "lowest" ? "eliminated" : "elected first";
+
+  if (tieBreak.method === "first-preference") {
+    return (
+      ` ${tiedNames} were tied on ${fmt(tiedVote)} votes; ${chosenName} is ${outcome} as the tied candidate ` +
+      `with the ${extreme} first-preference votes (${chosenFirstPreferences}).`
+    );
+  }
+  if (tieBreak.method === "previous-round") {
+    return (
+      ` ${tiedNames} were tied on ${fmt(tiedVote)} votes and on first-preference votes; ${chosenName} is ${outcome} ` +
+      `as having the ${extreme} votes at the most recent earlier round where they differed (round ${tieBreak.decidedInRound}).`
+    );
+  }
+  return (
+    ` ${tiedNames} were tied on ${fmt(tiedVote)} votes and could not be separated by first-preference votes or ` +
+    `by any earlier round. This tie should be settled by lot; ${chosenName} is ${outcome} here only because they ` +
+    `come first in the candidate list.`
+  );
 }
 
 function fmt(n: number): string {

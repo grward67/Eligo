@@ -208,3 +208,72 @@ describe('runSTV elimination tie-breaks', () => {
     expect(result.rounds[0].tieBreak).toBeUndefined();
   });
 });
+
+describe('runSTV quota tie-breaks', () => {
+  const ballots = (ranking: string[], n: number) => Array.from({ length: n }, () => ({ ranking }));
+
+  it('elects first the tied candidate with the most first-preference votes', () => {
+    const candidates = [
+      { id: 'A', name: 'Alice' },
+      { id: 'B', name: 'Bob' },
+      { id: 'X', name: 'Xavier' },
+      { id: 'Z', name: 'Zara' },
+    ];
+    // 20 ballots, 2 seats, quota 7. Xavier goes first; his votes lift Alice
+    // (5 first prefs) and Bob (6) both to exactly 7. Bob has more first
+    // preferences so is elected first -- list order alone would pick Alice.
+    const result = runSTV(candidates, 2, [
+      ...ballots(['A'], 5),
+      ...ballots(['B'], 6),
+      ...ballots(['Z'], 6),
+      ...ballots(['X', 'A'], 2),
+      ...ballots(['X', 'B'], 1),
+    ]);
+
+    const round = result.rounds[1];
+    expect(round.action).toBe('elect');
+    expect(round.electedId).toBe('B');
+    expect(round.tieBreak).toMatchObject({ method: 'first-preference', tiedIds: ['A', 'B'] });
+    expect(round.note).toMatch(/elected first/);
+  });
+
+  it('falls back to the most recent earlier round where the tied candidates differed', () => {
+    const candidates = [
+      { id: 'A', name: 'Alice' },
+      { id: 'B', name: 'Bob' },
+      { id: 'X', name: 'Xavier' },
+      { id: 'W', name: 'Wendy' },
+      { id: 'Z', name: 'Zara' },
+    ];
+    // Alice and Bob both have 5 first preferences and both reach exactly 7 in
+    // round 3. In round 2 Bob was ahead (6 v 5), so Bob is elected first --
+    // list order alone would pick Alice.
+    const result = runSTV(candidates, 2, [
+      ...ballots(['A'], 5),
+      ...ballots(['B'], 5),
+      ...ballots(['Z'], 6),
+      ...ballots(['X', 'B'], 1),
+      ...ballots(['W', 'A'], 2),
+      ...ballots(['W', 'B'], 1),
+    ]);
+
+    const round = result.rounds[2];
+    expect(round.action).toBe('elect');
+    expect(round.electedId).toBe('B');
+    expect(round.tieBreak).toMatchObject({ method: 'previous-round', decidedInRound: 2, tiedIds: ['A', 'B'] });
+  });
+
+  it('flags a quota tie neither stage can separate, falling back to list order', () => {
+    const candidates = [
+      { id: 'A', name: 'Alice' },
+      { id: 'B', name: 'Bob' },
+      { id: 'C', name: 'Carol' },
+    ];
+    const result = runSTV(candidates, 2, [...ballots(['A'], 3), ...ballots(['B'], 3)]);
+
+    const round = result.rounds[0];
+    expect(round.electedId).toBe('A');
+    expect(round.tieBreak?.method).toBe('unresolved');
+    expect(round.note).toMatch(/settled by lot/);
+  });
+});
