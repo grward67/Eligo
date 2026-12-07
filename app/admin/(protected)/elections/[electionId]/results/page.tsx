@@ -21,7 +21,7 @@ export default async function ResultsPage({ params }: { params: { electionId: st
 
   const election = await prisma.election.findUnique({
     where: { id: params.electionId },
-    include: { candidates: true, partyLists: { orderBy: { sortOrder: "asc" }, include: { candidates: true } } },
+    include: { candidates: { orderBy: { sortOrder: "asc" } }, partyLists: { orderBy: { sortOrder: "asc" }, include: { candidates: true } } },
   });
 
   if (!election || !isOwnedElection(election.createdById, session)) {

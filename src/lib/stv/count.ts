@@ -21,12 +21,28 @@ export interface StvTally {
   status: "hopeful" | "elected" | "eliminated";
 }
 
+/**
+ * Recorded when two or more candidates were level for the lowest vote and an
+ * elimination had to be decided between them. Stage 1: fewest first-preference
+ * votes. Stage 2: fewest votes at the most recent earlier round where they
+ * differed. "unresolved" means neither stage separated them -- the count falls
+ * back to candidate-list order purely so it can continue, and the tie should
+ * be settled by lot.
+ */
+export interface StvTieBreak {
+  tiedIds: string[];
+  method: "first-preference" | "previous-round" | "unresolved";
+  /** For "previous-round": the earlier round number whose tallies decided it. */
+  decidedInRound?: number;
+}
+
 export interface StvRound {
   number: number;
   action: "elect" | "eliminate" | "elect-remaining";
   quota: number;
   tallies: StvTally[];
   note: string;
+  tieBreak?: StvTieBreak;
   /** Ballots that exhausted (ran out of preferences) newly, during this specific round only. */
   exhausted: number;
   /** Running total of exhausted ballots across every round up to and including this one. */
@@ -88,6 +104,14 @@ export function runSTV(
 
   const totalValidVotes = ballots.length;
   const quota = Math.floor(totalValidVotes / (seats + 1)) + 1;
+
+  const firstPreferences: Record<string, number> = {};
+  candidates.forEach((c) => {
+    firstPreferences[c.id] = 0;
+  });
+  ballots.forEach((b) => {
+    if (b.ranking[0] in firstPreferences) firstPreferences[b.ranking[0]]++;
+  });
 
   const status: Record<string, "hopeful" | "elected" | "eliminated"> = {};
   candidates.forEach((c) => {
@@ -239,10 +263,37 @@ export function runSTV(
       continue;
     }
 
-    const sortedLow = hopefulIds.slice().sort((a, b) => (votes[a] ?? 0) - (votes[b] ?? 0));
-    const elimId = sortedLow[0];
+    const lowestVote = Math.min(...hopefulIds.map((cid) => votes[cid] ?? 0));
+    const tiedLowest = hopefulIds.filter((cid) => Math.abs((votes[cid] ?? 0) - lowestVote) < TIE_EPSILON);
+    let elimId = tiedLowest[0];
+    let tieBreak: (StvTieBreak & { eliminatedId: string }) | undefined;
+    if (tiedLowest.length > 1) {
+      tieBreak = breakEliminationTie(tiedLowest, firstPreferences, rounds);
+      elimId = tieBreak.eliminatedId;
+    }
     status[elimId] = "eliminated";
     const elimCandidate = candidates.find((c) => c.id === elimId);
+    const nameOf = (cid: string) => candidates.find((c) => c.id === cid)?.name ?? cid;
+    const elimName = elimCandidate?.name ?? elimId;
+
+    let tieNote = "";
+    if (tieBreak) {
+      const tiedNames = tieBreak.tiedIds.map(nameOf).join(", ");
+      if (tieBreak.method === "first-preference") {
+        tieNote =
+          ` ${tiedNames} were tied on ${fmt(lowestVote)} votes; ${elimName} is eliminated as the tied candidate ` +
+          `with the fewest first-preference votes (${firstPreferences[elimId]}).`;
+      } else if (tieBreak.method === "previous-round") {
+        tieNote =
+          ` ${tiedNames} were tied on ${fmt(lowestVote)} votes and on first-preference votes; ${elimName} is eliminated ` +
+          `as having the fewest votes at the most recent earlier round where they differed (round ${tieBreak.decidedInRound}).`;
+      } else {
+        tieNote =
+          ` ${tiedNames} were tied on ${fmt(lowestVote)} votes and could not be separated by first-preference votes or ` +
+          `by any earlier round. This tie should be settled by lot; ${elimName} is eliminated here only because they ` +
+          `come first in the candidate list.`;
+      }
+    }
 
     rounds.push({
       number: roundNum,
@@ -254,13 +305,54 @@ export function runSTV(
       transfersIn: {},
       transferExhausted: 0,
       eliminatedId: elimId,
+      ...(tieBreak ? { tieBreak: { tiedIds: tieBreak.tiedIds, method: tieBreak.method, decidedInRound: tieBreak.decidedInRound } } : {}),
       note:
-        `${elimCandidate?.name ?? elimId} has the fewest votes (${fmt(votes[elimId] ?? 0)}) and no candidate has ` +
-        `reached the quota, so ${elimCandidate?.name ?? elimId} is eliminated. Their votes transfer to next preferences at unchanged value.`,
+        `${elimName} has the fewest votes (${fmt(votes[elimId] ?? 0)}) and no candidate has ` +
+        `reached the quota, so ${elimName} is eliminated.${tieNote} Their votes transfer to next preferences at unchanged value.`,
     });
   }
 
   return { quota, totalValidVotes, seats, rounds, winners };
+}
+
+const TIE_EPSILON = 1e-9;
+
+function lowestBy(ids: string[], valueOf: (id: string) => number): string[] {
+  const min = Math.min(...ids.map(valueOf));
+  return ids.filter((id) => Math.abs(valueOf(id) - min) < TIE_EPSILON);
+}
+
+/**
+ * Two-stage tie-break for which of several equally-lowest candidates is
+ * eliminated: (1) fewest first-preference votes; (2) fewest votes at the most
+ * recent earlier round where the still-tied candidates differed. If neither
+ * separates them the first in candidate-list order is returned, flagged as
+ * "unresolved" so the result can say a manual draw is needed.
+ */
+function breakEliminationTie(
+  tiedIds: string[],
+  firstPreferences: Record<string, number>,
+  previousRounds: StvRound[]
+): StvTieBreak & { eliminatedId: string } {
+  let pool = lowestBy(tiedIds, (id) => firstPreferences[id] ?? 0);
+  if (pool.length === 1) {
+    return { tiedIds, method: "first-preference", eliminatedId: pool[0] };
+  }
+
+  let decidedInRound: number | undefined;
+  for (let i = previousRounds.length - 1; i >= 0 && pool.length > 1; i--) {
+    const tallies = previousRounds[i].tallies;
+    const narrowed = lowestBy(pool, (id) => tallies.find((t) => t.id === id)?.votes ?? 0);
+    if (narrowed.length < pool.length) {
+      pool = narrowed;
+      decidedInRound = previousRounds[i].number;
+    }
+  }
+  if (pool.length === 1) {
+    return { tiedIds, method: "previous-round", decidedInRound, eliminatedId: pool[0] };
+  }
+
+  return { tiedIds, method: "unresolved", eliminatedId: pool[0] };
 }
 
 function fmt(n: number): string {

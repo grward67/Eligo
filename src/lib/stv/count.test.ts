@@ -132,3 +132,79 @@ describe("runSTV", () => {
     expect(() => runSTV(candidates, 1, [])).toThrow(StvValidationError);
   });
 });
+
+describe('runSTV elimination tie-breaks', () => {
+  const ballots = (ranking: string[], n: number) => Array.from({ length: n }, () => ({ ranking }));
+
+  it('resolves a tie for the lowest vote by fewest first-preference votes', () => {
+    const candidates = [
+      { id: 'A', name: 'Alice' },
+      { id: 'B', name: 'Bob' },
+      { id: 'C', name: 'Carol' },
+      { id: 'D', name: 'Dave' },
+    ];
+    // Round 1 eliminates Dave (1); his vote moves to Carol, tying Bob and
+    // Carol on 3. Bob has 3 first preferences, Carol only 2, so Carol goes --
+    // list order alone would have eliminated Bob.
+    const result = runSTV(candidates, 1, [
+      ...ballots(['A'], 4),
+      ...ballots(['B'], 3),
+      ...ballots(['C'], 2),
+      ...ballots(['D', 'C'], 1),
+    ]);
+
+    const round = result.rounds[1];
+    expect(round.eliminatedId).toBe('C');
+    expect(round.tieBreak).toMatchObject({ method: 'first-preference', tiedIds: ['B', 'C'] });
+    expect(round.note).toMatch(/fewest first-preference votes/);
+  });
+
+  it('falls back to the most recent earlier round where the tied candidates differed', () => {
+    const candidates = [
+      { id: 'A', name: 'Alice' },
+      { id: 'B', name: 'Bob' },
+      { id: 'C', name: 'Carol' },
+      { id: 'D', name: 'Dave' },
+      { id: 'E', name: 'Eve' },
+    ];
+    // Bob and Carol both start on 3 first preferences. Dave's vote lifts Bob
+    // to 4 (round 2, Carol still 3); Eve's transfer then levels Carol on 4
+    // (round 3). First preferences are equal, so the round-2 gap decides:
+    // Carol had fewer, so Carol goes -- list order would have eliminated Bob.
+    const result = runSTV(candidates, 1, [
+      ...ballots(['A'], 6),
+      ...ballots(['B'], 3),
+      ...ballots(['C'], 3),
+      ...ballots(['D', 'B'], 1),
+      ...ballots(['E', 'C'], 1),
+      ...ballots(['E', 'A'], 1),
+    ]);
+
+    const round = result.rounds[2];
+    expect(round.eliminatedId).toBe('C');
+    expect(round.tieBreak).toMatchObject({ method: 'previous-round', decidedInRound: 2, tiedIds: ['B', 'C'] });
+  });
+
+  it('flags a tie neither stage can separate, falling back to list order', () => {
+    const candidates = [
+      { id: 'A', name: 'Alice' },
+      { id: 'B', name: 'Bob' },
+    ];
+    const result = runSTV(candidates, 1, [...ballots(['A'], 2), ...ballots(['B'], 2)]);
+
+    const round = result.rounds[0];
+    expect(round.eliminatedId).toBe('A');
+    expect(round.tieBreak?.method).toBe('unresolved');
+    expect(round.note).toMatch(/settled by lot/);
+  });
+
+  it('records no tie-break when the lowest candidate is unambiguous', () => {
+    const candidates = [
+      { id: 'A', name: 'Alice' },
+      { id: 'B', name: 'Bob' },
+      { id: 'C', name: 'Carol' },
+    ];
+    const result = runSTV(candidates, 1, [...ballots(['A'], 3), ...ballots(['B'], 2), ...ballots(['C'], 1)]);
+    expect(result.rounds[0].tieBreak).toBeUndefined();
+  });
+});
