@@ -139,6 +139,25 @@ describe("verifyAccessCode", () => {
     expect(fakePrisma._data.accessCodes[0].active).toBe(false);
   });
 
+  it("holds a capped code to its limit when sign-ins arrive at the same moment", async () => {
+    seedElection();
+    fakePrisma._data.accessCodes.push({
+      id: "ac1",
+      electionId: "e1",
+      codeHash: CODE_HASH,
+      maxUses: 2,
+      useCount: 0,
+      active: true,
+      expiresAt: null,
+    });
+
+    const results = await Promise.all(Array.from({ length: 5 }, () => verifyAccessCode("e1", CODE)));
+
+    expect(results.filter((r) => r.ok)).toHaveLength(2);
+    expect(fakePrisma._data.voterSessions).toHaveLength(2);
+    expect(fakePrisma._data.accessCodes[0]).toMatchObject({ useCount: 2, active: false });
+  });
+
   it("lets an unlimited-use code be verified indefinitely", async () => {
     seedElection();
     fakePrisma._data.accessCodes.push({

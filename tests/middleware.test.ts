@@ -46,6 +46,11 @@ describe("middleware: admin routes", () => {
     const res = await middleware(requestWithCookie("http://localhost/api/admin/login"));
     expect(res.status).toBe(200);
   });
+
+  it.each(["/admin/register", "/api/admin/register"])("lets %s through without a session", async (path) => {
+    const res = await middleware(requestWithCookie(`http://localhost${path}`));
+    expect(res.status).toBe(200);
+  });
 });
 
 describe("middleware: voter ballot route", () => {

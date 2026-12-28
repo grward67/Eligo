@@ -15,6 +15,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   ALREADY_SUBMITTED: "A ballot has already been submitted for this session.",
   ELECTION_NOT_OPEN: "This election is not currently open for voting.",
   INVALID_RANKING: "Your ranking includes an invalid or duplicate candidate.",
+  CODE_ALREADY_USED: "A vote has already been cast with this code.",
+  CODE_REVOKED: "This access code is no longer active.",
 };
 
 export async function POST(request: NextRequest) {

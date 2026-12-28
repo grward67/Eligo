@@ -80,19 +80,22 @@ export async function verifyAccessCode(electionId: string, rawCode: string): Pro
     }
   }
 
-  const voterSession = await prisma.$transaction(async (tx) => {
-    const newUseCount = accessCode.useCount + 1;
-    // Only auto-deactivate on use-count for reusable/capped codes; one-time
-    // codes are deactivated separately, at the moment a ballot is submitted.
-    const willExhaust = !isOneTime && accessCode.maxUses !== null && newUseCount >= accessCode.maxUses;
+  // Reusable/capped codes are limited by use count. One-time codes aren't: they're
+  // blocked separately, at the moment a ballot is submitted.
+  const cap = isOneTime ? null : accessCode.maxUses;
 
-    await tx.accessCode.update({
-      where: { id: accessCode.id },
-      data: {
-        useCount: newUseCount,
-        active: willExhaust ? false : accessCode.active,
-      },
+  const voterSession = await prisma.$transaction(async (tx) => {
+    // The limit is applied by the database as it counts, not from the row read above,
+    // so simultaneous sign-ins can't all see the same count and slip past it.
+    const claim = await tx.accessCode.updateMany({
+      where: { id: accessCode.id, active: true, ...(cap === null ? {} : { useCount: { lt: cap } }) },
+      data: { useCount: { increment: 1 } },
     });
+    if (claim.count === 0) return null;
+
+    if (cap !== null) {
+      await tx.accessCode.updateMany({ where: { id: accessCode.id, useCount: { gte: cap } }, data: { active: false } });
+    }
 
     return tx.voterSession.create({
       data: {
@@ -102,6 +105,11 @@ export async function verifyAccessCode(electionId: string, rawCode: string): Pro
       },
     });
   });
+
+  if (!voterSession) {
+    await logVerifyFailure(electionId);
+    return { ok: false, error: "INVALID_CODE" };
+  }
 
   await writeAuditLog({
     actorType: "voter",

@@ -11,7 +11,8 @@ export const config = {
   matcher: ["/admin/:path*", "/api/admin/:path*", "/vote/:electionId/ballot", "/api/voter/ballot"],
 };
 
-const PUBLIC_ADMIN_PATHS = new Set(["/admin/login", "/api/admin/login"]);
+// Reachable without a session: you can't have one before signing in or signing up.
+const PUBLIC_ADMIN_PATHS = new Set(["/admin/login", "/api/admin/login", "/admin/register", "/api/admin/register"]);
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;

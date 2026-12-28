@@ -186,6 +186,10 @@ export interface FakePrismaClient {
     create: (args: { data: Partial<FakeAccessCode> }) => Promise<FakeAccessCode>;
     createMany: (args: { data: Partial<FakeAccessCode>[] }) => Promise<{ count: number }>;
     update: (args: { where: { id: string }; data: Partial<FakeAccessCode> }) => Promise<FakeAccessCode>;
+    updateMany: (args: {
+      where: { id: string; active?: boolean; useCount?: { lt?: number; gte?: number } };
+      data: { active?: boolean; useCount?: { increment: number } };
+    }) => Promise<{ count: number }>;
     deleteMany: (args: { where: { electionId: string } }) => Promise<{ count: number }>;
   };
   voterSession: {
@@ -447,8 +451,11 @@ export function createFakePrisma(): FakePrismaClient {
     },
 
     accessCode: {
-      findFirst: async ({ where }: { where: { electionId: string; codeHash: string } }) =>
-        accessCodes.find((c) => c.electionId === where.electionId && c.codeHash === where.codeHash) ?? null,
+      // Returns a copy, as a real query does: later writes must not change what a caller already read.
+      findFirst: async ({ where }: { where: { electionId: string; codeHash: string } }) => {
+        const row = accessCodes.find((c) => c.electionId === where.electionId && c.codeHash === where.codeHash);
+        return row ? { ...row } : null;
+      },
       findUnique: async ({
         where,
         include,
@@ -500,6 +507,26 @@ export function createFakePrisma(): FakePrismaClient {
         if (!row) throw new Error("accessCode not found");
         Object.assign(row, data);
         return row;
+      },
+      updateMany: async ({
+        where,
+        data,
+      }: {
+        where: { id: string; active?: boolean; useCount?: { lt?: number; gte?: number } };
+        data: { active?: boolean; useCount?: { increment: number } };
+      }) => {
+        const matches = accessCodes.filter(
+          (c) =>
+            c.id === where.id &&
+            (where.active === undefined || c.active === where.active) &&
+            (where.useCount?.lt === undefined || c.useCount < where.useCount.lt) &&
+            (where.useCount?.gte === undefined || c.useCount >= where.useCount.gte)
+        );
+        for (const row of matches) {
+          if (data.active !== undefined) row.active = data.active;
+          if (data.useCount) row.useCount += data.useCount.increment;
+        }
+        return { count: matches.length };
       },
       deleteMany: async ({ where }: { where: { electionId: string } }) => {
         const before = accessCodes.length;

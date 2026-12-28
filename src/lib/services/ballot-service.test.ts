@@ -111,6 +111,50 @@ describe("submitBallot", () => {
     expect(fakePrisma._data.accessCodes[0].active).toBe(false);
   });
 
+  function seedOneTimeCodeWithTwoSessions() {
+    seed();
+    fakePrisma._data.accessCodes.push({
+      id: "ac1",
+      electionId: "e1",
+      codeHash: "hash1",
+      maxUses: 1,
+      useCount: 2,
+      active: true,
+      expiresAt: null,
+    });
+    fakePrisma._data.voterSessions.push({ ...fakePrisma._data.voterSessions[0], id: "vs2" });
+  }
+
+  it("counts only one vote when a one-time code was used to sign in twice", async () => {
+    seedOneTimeCodeWithTwoSessions();
+
+    const first = await submitBallot("vs1", "e1", ["c1"]);
+    const second = await submitBallot("vs2", "e1", ["c2"]);
+
+    expect(first.ok).toBe(true);
+    expect(second).toEqual({ ok: false, error: "CODE_ALREADY_USED" });
+    expect(fakePrisma._data.ballots).toHaveLength(1);
+  });
+
+  it("counts only one vote when both sessions submit at the same moment", async () => {
+    seedOneTimeCodeWithTwoSessions();
+
+    const results = await Promise.all([submitBallot("vs1", "e1", ["c1"]), submitBallot("vs2", "e1", ["c2"])]);
+
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(fakePrisma._data.ballots).toHaveLength(1);
+  });
+
+  it("refuses a vote from a session whose one-time code has since been revoked", async () => {
+    seedOneTimeCodeWithTwoSessions();
+    fakePrisma._data.accessCodes[0].active = false;
+
+    const result = await submitBallot("vs1", "e1", ["c1"]);
+
+    expect(result).toEqual({ ok: false, error: "CODE_REVOKED" });
+    expect(fakePrisma._data.ballots).toHaveLength(0);
+  });
+
   it("leaves a reusable access code active after one of its votes is cast", async () => {
     seed();
     fakePrisma._data.accessCodes.push({
